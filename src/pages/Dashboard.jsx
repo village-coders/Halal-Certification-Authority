@@ -88,7 +88,7 @@ function Dashboard() {
               desc = `This certificate has expired (Expired on: ${new Date(criticalCert.expiryDate).toLocaleDateString('en-GB')}).`;
             }
             return [
-              { title: "RENEW CERTIFICATE", icon: "fa-sync-alt", color: "#ef4444", link: "applications", description: desc }
+              { title: "RENEW CERTIFICATE", icon: "fa-sync-alt", color: "#ef4444", link: `applications?action=renew&certId=${criticalCert._id || criticalCert.id}`, description: desc }
             ];
           } else if (activeRenewals.length > 0) {
             return [
@@ -103,9 +103,9 @@ function Dashboard() {
       : []
     ),
 
-    // Show Additional Certificate action when at least one site is certified (has an Issued application)
-    ...(applications.some(app => ["issued", "certified", "approved"].includes(app.status?.toLowerCase()))
-      ? [{ title: "ADDITIONAL CERTIFICATE", icon: "fa-plus-circle", color: "#7c3aed", link: "applications?action=addon", description: "Apply for an additional certification for a site that is already certified." }]
+    // Show Additional Certificate action when the company has at least one ongoing or completed application or certificate
+    ...((applications.some(app => app.status?.toLowerCase() !== "rejected") || certificates.length > 0)
+      ? [{ title: "ADDITIONAL CERTIFICATE", icon: "fa-plus-circle", color: "#7c3aed", link: "applications?action=addon", description: "Apply for an additional certificate for a site with an existing or ongoing application." }]
       : []
     ),
   ];
@@ -279,7 +279,7 @@ function Dashboard() {
 
         const renewals = response.data.filter(app => 
           app.category === "Renewal Application" && 
-          !["issued", "rejected", "expired"].includes(app.status?.toLowerCase())
+          !["issued", "rejected", "expired", "active", "expiring soon", "certified", "cancelled", "inactive"].includes(app.status?.toLowerCase().trim())
         );
         
         setActiveRenewals(renewals);
@@ -303,26 +303,16 @@ function Dashboard() {
       );
       
       if (response.data && Array.isArray(response.data)) {
-        // Group by branchId and keep only the latest certificate
-        const latestCertsMap = new Map();
-        response.data.forEach(cert => {
-          const key = cert.branchId?._id || cert.branchId || cert.companyId || cert._id;
-          const existing = latestCertsMap.get(key);
-          if (!existing) {
-            latestCertsMap.set(key, cert);
-          } else {
-            const currentExpiry = new Date(cert.expiryDate).getTime();
-            const existingExpiry = new Date(existing.expiryDate).getTime();
-            if (currentExpiry > existingExpiry) {
-              latestCertsMap.set(key, cert);
-            }
-          }
-        });
-        const latestCerts = Array.from(latestCertsMap.values()).sort((a, b) => new Date(b.issueDate) - new Date(a.issueDate));
+        // Keep all non-retired certificates (including both Initial & Ad-On certs on the same branch)
+        const activeCerts = response.data
+          .filter(cert => cert.status !== 'Inactive')
+          .sort((a, b) => new Date(b.issueDate) - new Date(a.issueDate));
 
-        // Format certificates for display
-        const formattedCerts = latestCerts.slice(0, 5).map(cert => ({
+        // Preserve _id, applicationId, and branchId for accurate renewal matching
+        const formattedCerts = activeCerts.slice(0, 10).map(cert => ({
           id: cert._id,
+          _id: cert._id,
+          applicationId: cert.applicationId,
           branchId: cert.branchId?._id || cert.branchId || cert.companyId || cert._id,
           siteName: cert.product || 'N/A',
           certRef: cert.certificateNumber || 'N/A',

@@ -257,6 +257,29 @@ function Applications() {
     return true;
   }, [applications, certificates]);
 
+  const isBranchEligibleForAdOn = useCallback((branchId) => {
+    if (!branchId) return false;
+    const bIdStr = branchId.toString();
+
+    const hasExistingApp = applications.some(app => {
+      const appBranchId = (app.branchId?._id || app.branchId)?.toString();
+      return appBranchId === bIdStr && app.status?.toLowerCase() !== "rejected";
+    });
+
+    const hasCert = (certificates || []).some(cert => {
+      const certBranchId = (cert.branchId?._id || cert.branchId)?.toString();
+      if (certBranchId === bIdStr) return true;
+      const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
+      if (certAppId) {
+        const app = applications.find(a => a._id?.toString() === certAppId);
+        if (app && (app.branchId?._id || app.branchId)?.toString() === bIdStr) return true;
+      }
+      return false;
+    });
+
+    return hasExistingApp || hasCert;
+  }, [applications, certificates]);
+
   const handleNewApplication = () => {
     if (branches.length === 0) {
       toast.error("You must add at least one branch before you can create an application.");
@@ -330,15 +353,25 @@ function Applications() {
     }
 
     const appObj = app || {};
+    const resolvedAppId = appObj._id || cert?.applicationId?._id || cert?.applicationId || "";
+    const isAdOnSource = Boolean(
+      cert?.certificateType?.toLowerCase().includes('ad-on') ||
+      cert?.remarks?.toLowerCase().includes('ad-on') ||
+      appObj.type === 'Ad-On' ||
+      appObj.category?.toLowerCase().includes('ad-on') ||
+      appObj.description?.toLowerCase().includes('ad-on')
+    );
     setFormData({
       category: "Renewal Application",
       renewedCertificateId: cert?._id || "",
-      renewedApplicationId: appObj._id || cert?.applicationId?._id || cert?.applicationId || "",
+      renewedApplicationId: resolvedAppId,
       branchId: appObj.branchId?._id || appObj.branchId || cert?.branchId?._id || cert?.branchId || "",
       product: appObj.product || "",
       productId: appObj.productId || "",
       productList: productNames,
-      description: `Renewal for Certificate ${cert?.certificateNumber || appObj.applicationNumber || ''}`,
+      description: cert
+        ? `${isAdOnSource ? 'Ad-On ' : ''}Renewal for Certificate ${cert.certificateNumber || appObj.applicationNumber || ''}`
+        : `${isAdOnSource ? 'Ad-On ' : ''}Renewal for Application ${appObj.applicationNumber || ''}`,
       requestedDate: new Date().toISOString().split("T")[0],
       hasAppliedBefore: appObj.hasAppliedBefore || "yes",
       previousHalalAgency: appObj.previousHalalAgency || "Halal Certification Authority",
@@ -408,33 +441,91 @@ function Applications() {
     });
   };
 
+  const inactiveRenewalStatuses = ["issued", "rejected", "expired", "active", "expiring soon", "certified", "cancelled", "inactive"];
+
+  const isTargetUnderRenewal = (cert = null, app = null, renewalsList = activeRenewalApps) => {
+    const certId = (cert?._id?.toString() || cert?._id)?.toString();
+    const certAppId = (cert?.applicationId?._id || cert?.applicationId)?.toString();
+    const appId = (app?._id?.toString() || certAppId)?.toString();
+
+    return renewalsList.some(rApp => {
+      const appRenewedCertId = (rApp.renewedCertificateId?._id || rApp.renewedCertificateId)?.toString();
+      const appRenewedAppId = (rApp.renewedApplicationId?._id || rApp.renewedApplicationId)?.toString();
+      const rBranchId = (rApp.branchId?._id || rApp.branchId)?.toString();
+      const targetBranchId = (cert?.branchId?._id || cert?.branchId || app?.branchId?._id || app?.branchId)?.toString();
+
+      if (certId && appRenewedCertId && appRenewedCertId === certId) return true;
+      if (appId && appRenewedAppId && appRenewedAppId === appId) return true;
+      if (!appRenewedCertId && !appRenewedAppId && rBranchId && targetBranchId && rBranchId === targetBranchId) return true;
+      return false;
+    });
+  };
+
+  const getStandaloneRenewableApps = (appsList = applications, certsList = certificates, renewalsList = activeRenewalApps) => {
+    const certAppIds = new Set(
+      certsList
+        .filter(c => !["inactive", "revoked", "suspended"].includes(c.status?.toLowerCase().trim()))
+        .map(c => (c.applicationId?._id || c.applicationId)?.toString())
+        .filter(Boolean)
+    );
+    return appsList.filter(app => {
+      const appId = app._id?.toString();
+      const statusLower = app.status?.toLowerCase().trim();
+      if (!["accepted", "certified", "expired", "expiring soon", "issued", "active", "renewal"].includes(statusLower)) {
+        return false;
+      }
+      if (certAppIds.has(appId)) return false;
+      if (app.category === "Renewal Application" && !inactiveRenewalStatuses.includes(statusLower)) return false;
+      const alreadySpawnedRenewal = appsList.some(r =>
+        r.category === "Renewal Application" &&
+        (r.renewedApplicationId?._id || r.renewedApplicationId)?.toString() === appId &&
+        !["rejected", "cancelled"].includes(r.status?.toLowerCase().trim())
+      );
+      if (alreadySpawnedRenewal) return false;
+      if (isTargetUnderRenewal(null, app, renewalsList)) return false;
+      return true;
+    });
+  };
+
   const handleRenewApplication = async () => {
-    // Active renewal applications
-    const activeRenewalApps = applications.filter(app => 
+    // Active renewal applications currently in progress
+    const currentActiveRenewals = applications.filter(app => 
       app.category === "Renewal Application" && 
-      !["issued", "rejected", "expired"].includes(app.status?.toLowerCase())
+      !inactiveRenewalStatuses.includes(app.status?.toLowerCase().trim())
     );
 
-    // Find eligible certificates that are not already in active renewal
+    // Find non-retired certificates (Initial & Ad-On) that are not already in active renewal
     const eligibleCerts = certificates.filter(cert => {
-      const certId = (cert._id?.toString() || cert._id);
-      const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
-      const isUnderRenewal = activeRenewalApps.some(app => {
-        const appRenewedCertId = (app.renewedCertificateId?._id || app.renewedCertificateId)?.toString();
-        const appRenewedAppId = (app.renewedApplicationId?._id || app.renewedApplicationId)?.toString();
-        return (appRenewedCertId && appRenewedCertId === certId) || (appRenewedAppId && certAppId && appRenewedAppId === certAppId);
-      });
-      return !isUnderRenewal;
+      const certStatus = cert.status?.toLowerCase().trim();
+      if (["inactive", "revoked", "suspended", "renewal", "pending_renewal"].includes(certStatus)) {
+        return false;
+      }
+      return !isTargetUnderRenewal(cert, null, currentActiveRenewals);
     });
 
-    if (eligibleCerts.length > 1) {
+    const dueCerts = eligibleCerts.filter(cert => {
+      const status = cert.status?.toLowerCase().trim();
+      if (status === 'expired' || status === 'expiring soon') return true;
+      if (cert.expiryDate) {
+        const diffDays = Math.ceil((new Date(cert.expiryDate) - new Date()) / (1000 * 60 * 60 * 24));
+        return diffDays <= 90;
+      }
+      return false;
+    });
+
+    const standaloneApps = getStandaloneRenewableApps(applications, certificates, currentActiveRenewals);
+    const dueStandaloneApps = standaloneApps.filter(app => ["expired", "expiring soon"].includes(app.status?.toLowerCase().trim()));
+
+    // If multiple certificates or standalone applications exist to pick from, let user choose cleanly
+    if (dueCerts.length + dueStandaloneApps.length > 1 || (dueCerts.length === 0 && dueStandaloneApps.length === 0 && eligibleCerts.length + standaloneApps.length > 1)) {
       setShowRenewalSelectModal(true);
       return;
     }
 
-    if (eligibleCerts.length === 1) {
-      const cert = eligibleCerts[0];
-      const targetApp = applications.find(a => (a._id === (cert.applicationId?._id || cert.applicationId)));
+    if (dueCerts.length === 1 && dueStandaloneApps.length === 0) {
+      const cert = dueCerts[0];
+      const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
+      const targetApp = applications.find(a => a._id?.toString() === certAppId);
       await prefillFormFromApp(targetApp, cert);
       setShowApplicationForm(true);
       setShowRenewalForm(false);
@@ -443,16 +534,25 @@ function Applications() {
       return;
     }
 
-    const eligibleApps = applications.filter(app =>
-      ["Accepted", "Certified", "Expired", "Issued", "Renewal", "Renewal Application", "renewal", "expired"].includes(app.status)
-    );
+    if (dueCerts.length === 0 && dueStandaloneApps.length === 0 && eligibleCerts.length === 1 && standaloneApps.length === 0) {
+      const cert = eligibleCerts[0];
+      const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
+      const targetApp = applications.find(a => a._id?.toString() === certAppId);
+      await prefillFormFromApp(targetApp, cert);
+      setShowApplicationForm(true);
+      setShowRenewalForm(false);
+      setShowViewModal(false);
+      setShowEditModal(false);
+      return;
+    }
 
-    if (eligibleApps.length === 0) {
+    const fallbackApps = dueStandaloneApps.length > 0 ? dueStandaloneApps : standaloneApps;
+    if (fallbackApps.length === 0) {
       toast.error("No eligible certificates or applications found for renewal");
       return;
     }
 
-    await prefillFormFromApp(eligibleApps[0]);
+    await prefillFormFromApp(fallbackApps[0]);
     setShowApplicationForm(true);
     setShowRenewalForm(false);
     setShowViewModal(false);
@@ -460,44 +560,43 @@ function Applications() {
   };
 
   const handleAdOnApplication = () => {
-    // Check if any branch has a certified application or certificate
-    const certifiedBranchIdsFromApps = applications
-      .filter(app => ["issued", "certified", "approved"].includes(app.status?.toLowerCase()))
-      .map(app => (app.branchId?._id || app.branchId)?.toString());
+    const eligibleBranches = branches.filter(b => isBranchEligibleForAdOn(b._id));
 
-    const certifiedBranchIdsFromCerts = (certificates || [])
-      .filter(cert => ["active", "expiring soon", "expired", "renewal"].includes(cert.status?.toLowerCase()))
-      .map(cert => {
-        if (cert.branchId) return (cert.branchId?._id || cert.branchId)?.toString();
-        const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
-        const app = applications.find(a => a._id?.toString() === certAppId);
-        return (app?.branchId?._id || app?.branchId)?.toString();
-      })
-      .filter(Boolean);
-
-    const allCertifiedBranchIds = [...new Set([...certifiedBranchIdsFromApps, ...certifiedBranchIdsFromCerts])];
-
-    if (allCertifiedBranchIds.length === 0) {
-      toast.error("No certified sites found. Only sites with an already certified initial application can apply for an Additional Certificate.");
+    if (eligibleBranches.length === 0) {
+      toast.error("No eligible sites found. Please submit an Initial Certification application for a site before applying for an Additional Certificate.");
       return;
     }
 
-    const defaultBranchId = allCertifiedBranchIds.length === 1 ? allCertifiedBranchIds[0] : "";
-    const defaultBranch = defaultBranchId ? branches.find(b => b._id === defaultBranchId) : null;
+    const defaultBranch = eligibleBranches.length === 1 ? eligibleBranches[0] : null;
+    const defaultBranchId = defaultBranch ? defaultBranch._id : "";
 
     setFormData(prev => ({
       ...prev,
       category: "Ad-On Application",
       branchId: defaultBranchId,
       primaryContact: {
-        name: defaultBranch?.contactPerson?.name || user?.fullName || user?.companyName || prev.primaryContact?.name || "",
+        name: defaultBranch?.contactName || defaultBranch?.contactPerson?.name || user?.fullName || user?.companyName || prev.primaryContact?.name || "",
         email: defaultBranch?.contactPerson?.email || user?.email || prev.primaryContact?.email || "",
-        positionTitle: defaultBranch?.contactPerson?.designation || user?.positionTitle || prev.primaryContact?.positionTitle || "",
-        telephoneNo: defaultBranch?.contactPerson?.phone || user?.phone || prev.primaryContact?.telephoneNo || ""
+        positionTitle: defaultBranch?.positionTitle || defaultBranch?.contactPerson?.designation || user?.positionTitle || prev.primaryContact?.positionTitle || "",
+        telephoneNo: defaultBranch?.contactNumber || defaultBranch?.contactPerson?.phone || user?.companyContact || user?.contact || user?.phone || prev.primaryContact?.telephoneNo || ""
       },
+      manufacturingFacility: defaultBranch ? {
+        companyName: defaultBranch.branchName || "",
+        address: defaultBranch.address || "",
+        localGovtArea: defaultBranch.lga || "",
+        city: defaultBranch.city || "",
+        state: defaultBranch.state || "",
+        country: defaultBranch.country || "",
+        plantContact: defaultBranch.contactName || "",
+        positionTitle: defaultBranch.positionTitle || "",
+        telephoneNo: defaultBranch.contactNumber || "",
+        emailAddress: user?.email || "",
+        webAddress: defaultBranch.webAddress || "",
+        governmentPlantCode: defaultBranch.governmentPlantCode || ""
+      } : prev.manufacturingFacility,
       plantDetails: defaultBranch ? {
-        plantLocation: `${defaultBranch.address?.street || ""}, ${defaultBranch.address?.city || ""}, ${defaultBranch.address?.state || ""}`,
-        headOfficeLocation: `${defaultBranch.address?.street || ""}, ${defaultBranch.address?.city || ""}, ${defaultBranch.address?.state || ""}`,
+        plantLocation: `${defaultBranch.address || ""}, ${defaultBranch.city || ""}, ${defaultBranch.state || ""}`,
+        headOfficeLocation: `${defaultBranch.address || ""}, ${defaultBranch.city || ""}, ${defaultBranch.state || ""}`,
         governmentPlantCode: defaultBranch.governmentPlantCode || ""
       } : prev.plantDetails
     }));
@@ -576,17 +675,19 @@ function Applications() {
       });
       if (response.data && Array.isArray(response.data)) {
         setCertificates(response.data);
+        return response.data;
       }
+      return [];
     } catch (err) {
       console.error("Error fetching certificates:", err);
+      return [];
     }
   }, []);
 
   useEffect(() => {
     fetchProducts();
     fetchBranches();
-    fetchCertificates();
-    fetchApplications().then((apps) => {
+    Promise.all([fetchApplications(), fetchCertificates()]).then(([apps, freshCerts]) => {
       if (apps && Array.isArray(apps)) {
         // Process query params
         const searchParams = new URLSearchParams(window.location.search);
@@ -597,36 +698,55 @@ function Applications() {
           }, 500);
         } else if (action === 'renew') {
           const certId = searchParams.get('certId');
+          const appId = searchParams.get('appId');
           setTimeout(async () => {
             let targetCert = null;
             let targetApp = null;
-            if (certId && certificates && certificates.length > 0) {
-              targetCert = certificates.find(c => (c._id?.toString() === certId || c._id === certId));
+            if (certId && freshCerts && freshCerts.length > 0) {
+              targetCert = freshCerts.find(c => c._id?.toString() === certId);
             }
             if (targetCert) {
               const targetAppId = (targetCert.applicationId?._id || targetCert.applicationId)?.toString();
               targetApp = apps.find(a => a._id?.toString() === targetAppId);
               await prefillFormFromApp(targetApp, targetCert);
               setShowApplicationForm(true);
+            } else if (appId) {
+              targetApp = apps.find(a => a._id?.toString() === appId);
+              const linkedCert = (freshCerts || []).find(c =>
+                (c.applicationId?._id || c.applicationId)?.toString() === appId &&
+                !['inactive', 'revoked', 'suspended'].includes(c.status?.toLowerCase().trim())
+              );
+              if (targetApp) {
+                await prefillFormFromApp(targetApp, linkedCert || null);
+                setShowApplicationForm(true);
+              }
             } else {
-              const eligibleCerts = (certificates || []).filter(c => ['active', 'expiring soon', 'expired'].includes(c.status?.toLowerCase()));
+              const currentRenewals = apps.filter(a =>
+                a.category === "Renewal Application" &&
+                !inactiveRenewalStatuses.includes(a.status?.toLowerCase().trim())
+              );
+              const eligibleCerts = (freshCerts || []).filter(c =>
+                ['active', 'expiring soon', 'expired'].includes(c.status?.toLowerCase().trim()) &&
+                !isTargetUnderRenewal(c, null, currentRenewals)
+              );
               if (eligibleCerts.length > 1) {
                 setShowRenewalSelectModal(true);
               } else if (eligibleCerts.length === 1) {
                 const cert = eligibleCerts[0];
-                const tApp = apps.find(a => (a._id === (cert.applicationId?._id || cert.applicationId)));
+                const tApp = apps.find(a => a._id?.toString() === (cert.applicationId?._id || cert.applicationId)?.toString());
                 await prefillFormFromApp(tApp, cert);
                 setShowApplicationForm(true);
               } else {
-                const eligibleApps = apps.filter(app =>
-                  ["Accepted", "Certified", "Expired", "Issued", "Renewal", "Renewal Application", "renewal", "expired"].includes(app.status)
-                );
-                if (eligibleApps.length > 0) {
+                const eligibleApps = getStandaloneRenewableApps(apps, freshCerts || [], currentRenewals);
+                if (eligibleApps.length > 1) {
+                  setShowRenewalSelectModal(true);
+                } else if (eligibleApps.length === 1) {
                   await prefillFormFromApp(eligibleApps[0]);
+                  setShowApplicationForm(true);
                 } else {
                   setFormData(prev => ({ ...prev, category: "Renewal Application" }));
+                  setShowApplicationForm(true);
                 }
-                setShowApplicationForm(true);
               }
             }
           }, 500);
@@ -767,6 +887,18 @@ function Applications() {
     if (!user?.registrationNo) {
       toast.error("User not authenticated. Please log in again.");
       return;
+    }
+
+    // If user typed a product name in the input box without clicking "+ Add", include it automatically
+    const pendingProductInput = document.getElementById('productListInput');
+    const pendingProductVal = pendingProductInput?.value?.trim();
+    if (pendingProductVal) {
+      const currentList = formData.productList || [];
+      if (!currentList.includes(pendingProductVal)) {
+        formData.productList = [...currentList, pendingProductVal];
+        setFormData(prev => ({ ...prev, productList: [...(prev.productList || []), pendingProductVal] }));
+      }
+      if (pendingProductInput) pendingProductInput.value = '';
     }
 
     if (!formData.productList || formData.productList.length === 0) {
@@ -1177,15 +1309,22 @@ function Applications() {
         return;
       }
     } else if (formData.category === "Ad-On Application") {
-      const isCertified = applications.some(
-        app => (app.branchId?._id === formData.branchId || app.branchId === formData.branchId) && ["issued", "certified", "approved"].includes(app.status?.toLowerCase())
-      ) || (certificates || []).some(
-        cert => (cert.branchId?._id === formData.branchId || cert.branchId === formData.branchId)
-      );
-      if (!isCertified) {
-        toast.error("Only sites with an already certified initial application can apply for an Ad-On Application.");
+      if (!isBranchEligibleForAdOn(formData.branchId)) {
+        toast.error("This site does not have an existing application yet. Please submit an Initial Certification application for this site first.");
         return;
       }
+    }
+
+    // If user typed a product name in the input box without clicking "+ Add", include it automatically
+    const pendingProductInput = document.getElementById('productListInput');
+    const pendingProductVal = pendingProductInput?.value?.trim();
+    if (pendingProductVal) {
+      const currentList = formData.productList || [];
+      if (!currentList.includes(pendingProductVal)) {
+        formData.productList = [...currentList, pendingProductVal];
+        setFormData(prev => ({ ...prev, productList: [...(prev.productList || []), pendingProductVal] }));
+      }
+      if (pendingProductInput) pendingProductInput.value = '';
     }
 
     if (!formData.productList || formData.productList.length === 0) {
@@ -1339,6 +1478,8 @@ function Applications() {
           if (applicationData[key]) {
             formDataToSend.append(key, applicationData[key]);
           }
+        } else if (key === 'productList' && Array.isArray(applicationData[key])) {
+          formDataToSend.append(key, JSON.stringify(applicationData[key]));
         } else if (Array.isArray(applicationData[key])) {
           formDataToSend.append(key, applicationData[key].join(','));
         } else if (typeof applicationData[key] === 'object' && applicationData[key] !== null) {
@@ -1772,11 +1913,13 @@ function Applications() {
 
   const activeRenewalApps = applications.filter(app => 
     app.category === "Renewal Application" && 
-    !["rejected", "issued", "certified", "cancelled", "expired"].includes(app.status?.toLowerCase())
+    !inactiveRenewalStatuses.includes(app.status?.toLowerCase().trim())
   );
 
   const hasExpiredOrExpiringCert = certificates.some(cert => {
     const status = cert.status?.toLowerCase().trim();
+    if (['inactive', 'revoked', 'suspended', 'renewal', 'pending_renewal'].includes(status)) return false;
+
     const certId = (cert._id?.toString() || cert._id);
     const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
 
@@ -1796,9 +1939,9 @@ function Applications() {
       if (diffDays <= 90) return true;
     }
     return false;
-  }) || applications.some(app => {
+  }) || getStandaloneRenewableApps(applications, certificates, activeRenewalApps).some(app => {
     const status = app.status?.toLowerCase().trim();
-    return status === 'expired' || status === 'expiring soon';
+    return status === 'expired' || status === 'expiring soon' || status === 'certified';
   });
 
   return (
@@ -1832,8 +1975,8 @@ function Applications() {
               <button
                 className="renew-btn"
                 onClick={handleAdOnApplication}
-                disabled={!applications.some(app => ["issued", "certified", "approved"].includes(app.status?.toLowerCase())) && !(certificates || []).some(c => ["active", "expiring soon", "expired", "renewal"].includes(c.status?.toLowerCase()))}
-                title={(!applications.some(app => ["issued", "certified", "approved"].includes(app.status?.toLowerCase())) && !(certificates || []).some(c => ["active", "expiring soon", "expired", "renewal"].includes(c.status?.toLowerCase()))) ? "No certified sites available for Additional Certificate application" : "Apply for an Additional Certificate for a certified site"}
+                disabled={!branches.some(b => isBranchEligibleForAdOn(b._id))}
+                title={!branches.some(b => isBranchEligibleForAdOn(b._id)) ? "Submit at least one application for a site to unlock Additional Certificate" : "Apply for an Additional Certificate for a site with an existing or ongoing application"}
                 style={{ backgroundColor: '#7c3aed', borderColor: '#7c3aed' }}
               >
                 <i className="fas fa-plus-circle"></i> Apply For Additional Certificate
@@ -1907,16 +2050,27 @@ function Applications() {
                       </td>
                       <td>{app.branchId?.branchName || "N/A"}</td>
                       <td>
-                        <span style={{
-                          padding: '2px 8px',
-                          borderRadius: '20px',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          background: app.category === 'Ad-On Application' ? '#ede9fe' : app.category === 'Renewal Application' ? '#dbeafe' : '#dcfce7',
-                          color: app.category === 'Ad-On Application' ? '#7c3aed' : app.category === 'Renewal Application' ? '#1e40af' : '#15803d'
-                        }}>
-                          {app.category || "N/A"}
-                        </span>
+                        {(() => {
+                          const isAdOnRenewalBadge = app.category === 'Renewal Application' && (
+                            app.description?.toLowerCase().includes('ad-on') ||
+                            certificates.some(c =>
+                              c._id?.toString() === (app.renewedCertificateId?._id || app.renewedCertificateId)?.toString() &&
+                              c.certificateType?.toLowerCase().includes('ad-on')
+                            )
+                          );
+                          return (
+                            <span style={{
+                              padding: '2px 8px',
+                              borderRadius: '20px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              background: app.category === 'Ad-On Application' ? '#ede9fe' : isAdOnRenewalBadge ? '#f3e8ff' : app.category === 'Renewal Application' ? '#dbeafe' : '#dcfce7',
+                              color: app.category === 'Ad-On Application' ? '#7c3aed' : isAdOnRenewalBadge ? '#6d28d9' : app.category === 'Renewal Application' ? '#1e40af' : '#15803d'
+                            }}>
+                              {isAdOnRenewalBadge ? 'Renewal (Ad-On)' : (app.category || "N/A")}
+                            </span>
+                          );
+                        })()}
                       </td>
                       {/* <td>{app.product || "N/A"}</td> */}
                       <td>
@@ -1932,31 +2086,71 @@ function Applications() {
                       </td>
                       <td>{formatDate(app.createdAt)}</td>
                       <td>
-                        <TableActions
-                          actions={[
-                            {
-                              label: 'Track Processing',
-                              icon: <i className="fas fa-tasks"></i>,
-                              onClick: () => navigate(`/applications/${app._id}/track`)
-                            },
-                            {
-                              label: 'View Details',
-                              icon: <i className="fas fa-eye"></i>,
-                              onClick: () => handleViewApplication(app._id)
-                            },
-                            // (app.status === "Submitted" || app.status === "Pending Review") && {
-                            //   label: 'Edit Application',
-                            //   icon: <i className="fas fa-edit"></i>,
-                            //   onClick: () => handleEditApplication(app._id)
-                            // },
-                            (app.status.toLowerCase() === "renewal" || app.status.toLowerCase() === "renewal application") && {
-                              label: 'Cancel Renewal',
-                              icon: <i className="fas fa-trash-alt"></i>,
-                              onClick: () => handleDeleteApplication(app._id),
-                              variant: 'danger'
-                            }
-                          ].filter(Boolean)}
-                        />
+                        {(() => {
+                          const appIdStr = app._id?.toString();
+                          const appCert = certificates.find(c =>
+                            (c.applicationId?._id || c.applicationId)?.toString() === appIdStr &&
+                            !['inactive', 'revoked', 'suspended'].includes(c.status?.toLowerCase().trim())
+                          );
+                          const alreadyHasNewerRenewal = applications.some(r =>
+                            r.category === "Renewal Application" &&
+                            (r.renewedApplicationId?._id || r.renewedApplicationId)?.toString() === appIdStr &&
+                            !['rejected', 'cancelled'].includes(r.status?.toLowerCase().trim())
+                          );
+                          const appStatusLower = app.status?.toLowerCase().trim();
+                          const certStatusLower = appCert?.status?.toLowerCase().trim();
+                          const certDaysLeft = appCert?.expiryDate
+                            ? Math.ceil((new Date(appCert.expiryDate) - new Date()) / (1000 * 60 * 60 * 24))
+                            : null;
+                          const isAppCertRenewable = Boolean(
+                            appCert &&
+                            !['renewal', 'pending_renewal'].includes(certStatusLower) &&
+                            (certStatusLower === 'expired' || certStatusLower === 'expiring soon' || (certDaysLeft !== null && certDaysLeft <= 90))
+                          );
+                          const isStandaloneRenewable = Boolean(
+                            !appCert &&
+                            app.category !== "Renewal Application" &&
+                            ['expired', 'expiring soon', 'certified'].includes(appStatusLower)
+                          );
+                          const canRenewThisApp =
+                            !alreadyHasNewerRenewal &&
+                            !isTargetUnderRenewal(appCert || null, app, activeRenewalApps) &&
+                            (isAppCertRenewable || isStandaloneRenewable);
+
+                          return (
+                            <TableActions
+                              actions={[
+                                {
+                                  label: 'Track Processing',
+                                  icon: <i className="fas fa-tasks"></i>,
+                                  onClick: () => navigate(`/applications/${app._id}/track`)
+                                },
+                                {
+                                  label: 'View Details',
+                                  icon: <i className="fas fa-eye"></i>,
+                                  onClick: () => handleViewApplication(app._id)
+                                },
+                                canRenewThisApp && {
+                                  label: 'Renew',
+                                  icon: <i className="fas fa-sync-alt"></i>,
+                                  onClick: async () => {
+                                    await prefillFormFromApp(app, appCert || null);
+                                    setShowApplicationForm(true);
+                                    setShowRenewalForm(false);
+                                    setShowViewModal(false);
+                                    setShowEditModal(false);
+                                  }
+                                },
+                                (app.status.toLowerCase() === "renewal" || app.status.toLowerCase() === "renewal application") && {
+                                  label: 'Cancel Renewal',
+                                  icon: <i className="fas fa-trash-alt"></i>,
+                                  onClick: () => handleDeleteApplication(app._id),
+                                  variant: 'danger'
+                                }
+                              ].filter(Boolean)}
+                            />
+                          );
+                        })()}
                       </td>
                     </tr>
                   ))}
@@ -2006,9 +2200,22 @@ function Applications() {
                           const selectedBranch = branches.find(b => b._id === bId);
                           if (selectedBranch) {
                             if (formData.category === "Renewal Application") {
-                              const branchEligibleApp = applications.find(app =>
-                                app.branchId?._id === bId &&
-                                ["Accepted", "Certified", "Expired", "Issued", "Renewal", "Renewal Application", "renewal", "expired"].includes(app.status)
+                              const branchCerts = certificates.filter(c =>
+                                (c.branchId?._id || c.branchId)?.toString() === bId &&
+                                !['inactive', 'revoked', 'suspended'].includes(c.status?.toLowerCase().trim()) &&
+                                !isTargetUnderRenewal(c, null, activeRenewalApps)
+                              );
+                              if (branchCerts.length === 1) {
+                                const cert = branchCerts[0];
+                                const linkedApp = applications.find(a => a._id?.toString() === (cert.applicationId?._id || cert.applicationId)?.toString());
+                                await prefillFormFromApp(linkedApp, cert);
+                                return;
+                              } else if (branchCerts.length > 1) {
+                                setShowRenewalSelectModal(true);
+                                return;
+                              }
+                              const branchEligibleApp = getStandaloneRenewableApps(applications, certificates, activeRenewalApps).find(app =>
+                                (app.branchId?._id || app.branchId)?.toString() === bId
                               );
                               if (branchEligibleApp) {
                                 await prefillFormFromApp(branchEligibleApp);
@@ -2045,19 +2252,15 @@ function Applications() {
                           const isAdOn = formData.category === "Ad-On Application";
                           const isInitial = formData.category === "Initial Certification" || !formData.category;
 
-                          const isCertified = applications.some(
-                            app => (app.branchId?._id === branch._id || app.branchId === branch._id) && ["issued", "certified", "approved"].includes(app.status?.toLowerCase())
-                          ) || (certificates || []).some(
-                            cert => (cert.branchId?._id === branch._id || cert.branchId === branch._id)
-                          );
+                          const adOnEligible = isBranchEligibleForAdOn(branch._id);
 
                           let isDisabled = false;
                           let note = "";
 
                           if (isAdOn) {
-                            if (!isCertified) {
+                            if (!adOnEligible) {
                               isDisabled = true;
-                              note = " (Not yet certified - Ad-On not available)";
+                              note = " (Submit an initial application for this site first)";
                             }
                           } else if (isInitial) {
                             const eligible = isBranchEligibleForInitial(branch._id);
@@ -2081,7 +2284,7 @@ function Applications() {
                       )}
                       {formData.category === "Ad-On Application" && (
                         <small style={{ display: 'block', marginTop: '6px', color: '#6b7280', fontSize: '12px' }}>
-                          Ad-On applications apply only to already certified sites to certify additional products.
+                          Ad-On applications allow you to certify additional products for any site with an existing or ongoing application.
                         </small>
                       )}
                     </div>
@@ -3659,18 +3862,21 @@ function Applications() {
 
               <div style={{ padding: '24px', maxHeight: '60vh', overflowY: 'auto' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {certificates.map((cert) => {
-                    const isAdOn = cert.certificateType?.toLowerCase().includes('ad-on') || cert.remarks?.toLowerCase().includes('ad-on');
-                    const branch = branches.find(b => (b._id === (cert.branchId?._id || cert.branchId)));
+                  {certificates
+                    .filter(cert => !['inactive', 'revoked', 'suspended'].includes(cert.status?.toLowerCase().trim()))
+                    .map((cert) => {
+                    const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
+                    const targetApp = applications.find(a => a._id?.toString() === certAppId);
+                    const isAdOn = Boolean(
+                      cert.certificateType?.toLowerCase().includes('ad-on') ||
+                      cert.remarks?.toLowerCase().includes('ad-on') ||
+                      targetApp?.type === 'Ad-On' ||
+                      targetApp?.category?.toLowerCase().includes('ad-on')
+                    );
+                    const branch = branches.find(b => b._id?.toString() === (cert.branchId?._id || cert.branchId)?.toString());
                     const facilityName = branch?.branchName || cert.branchId?.branchName || "Main Facility";
                     
-                    const certId = (cert._id?.toString() || cert._id);
-                    const certAppId = (cert.applicationId?._id || cert.applicationId)?.toString();
-                    const isUnderRenewal = activeRenewalApps.some(app => {
-                      const appRenewedCertId = (app.renewedCertificateId?._id || app.renewedCertificateId)?.toString();
-                      const appRenewedAppId = (app.renewedApplicationId?._id || app.renewedApplicationId)?.toString();
-                      return (appRenewedCertId && appRenewedCertId === certId) || (appRenewedAppId && certAppId && appRenewedAppId === certAppId);
-                    });
+                    const isUnderRenewal = cert.status?.toLowerCase().trim() === 'renewal' || isTargetUnderRenewal(cert, targetApp, activeRenewalApps);
 
                     return (
                       <div 
@@ -3734,7 +3940,6 @@ function Applications() {
                               type="button"
                               onClick={async () => {
                                 setShowRenewalSelectModal(false);
-                                const targetApp = applications.find(a => (a._id === (cert.applicationId?._id || cert.applicationId)));
                                 await prefillFormFromApp(targetApp, cert);
                                 setShowApplicationForm(true);
                               }}
@@ -3756,6 +3961,83 @@ function Applications() {
                             </button>
                           )}
                         </div>
+                      </div>
+                    );
+                  })}
+                  {getStandaloneRenewableApps(applications, certificates, activeRenewalApps).map((app) => {
+                    const isAdOnApp = app.type === 'Ad-On' || app.category?.toLowerCase().includes('ad-on') || app.description?.toLowerCase().includes('ad-on');
+                    const branch = branches.find(b => b._id?.toString() === (app.branchId?._id || app.branchId)?.toString());
+                    const facilityName = branch?.branchName || app.branchId?.branchName || "Main Facility";
+
+                    return (
+                      <div
+                        key={`app-${app._id}`}
+                        style={{
+                          border: '1.5px solid #d1d5db',
+                          borderRadius: '12px',
+                          padding: '16px 20px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          backgroundColor: '#ffffff',
+                          gap: '16px'
+                        }}
+                      >
+                        <div style={{ flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                textTransform: 'uppercase',
+                                backgroundColor: isAdOnApp ? '#ede9fe' : '#dcfce7',
+                                color: isAdOnApp ? '#7c3aed' : '#15803d'
+                              }}
+                            >
+                              {isAdOnApp ? 'Ad-On Application' : (app.category || 'Initial Application')}
+                            </span>
+                            <span style={{ fontWeight: 700, fontSize: '14px', color: '#111827' }}>
+                              {app.applicationNumber}
+                            </span>
+                          </div>
+                          <p style={{ margin: '0 0 4px 0', fontSize: '13px', color: '#4b5563', fontWeight: 500 }}>
+                            <i className="fas fa-map-marker-alt" style={{ marginRight: '6px', color: '#9ca3af' }}></i>
+                            {facilityName}
+                          </p>
+                          {app.productList && app.productList.length > 0 && (
+                            <p style={{ margin: '0 0 4px 0', fontSize: '12px', color: '#6b7280' }}>
+                              <strong>Products:</strong> {app.productList.join(', ')}
+                            </p>
+                          )}
+                          <p style={{ margin: 0, fontSize: '11px', color: '#9ca3af' }}>
+                            Status: {app.status}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setShowRenewalSelectModal(false);
+                            await prefillFormFromApp(app, null);
+                            setShowApplicationForm(true);
+                          }}
+                          style={{
+                            padding: '8px 16px',
+                            background: '#00853b',
+                            color: '#ffffff',
+                            border: 'none',
+                            borderRadius: '8px',
+                            fontSize: '13px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          <i className="fas fa-sync-alt"></i> Renew
+                        </button>
                       </div>
                     );
                   })}

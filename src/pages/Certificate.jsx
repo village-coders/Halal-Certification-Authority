@@ -92,7 +92,7 @@ function Certificate() {
       if (response.data && Array.isArray(response.data)) {
         const renewals = response.data.filter(app => 
           app.category === "Renewal Application" && 
-          !["issued", "rejected", "expired"].includes(app.status?.toLowerCase())
+          !["issued", "rejected", "expired", "active", "expiring soon", "certified", "cancelled", "inactive"].includes(app.status?.toLowerCase().trim())
         );
         setActiveRenewals(renewals);
       }
