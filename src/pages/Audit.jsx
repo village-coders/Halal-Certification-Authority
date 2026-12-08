@@ -909,7 +909,7 @@ const Audit = () => {
                         </div>
                         <div style={{ padding: '20px' }}>
                             <p style={{ fontSize: '14px', color: '#475569', marginBottom: '16px', lineHeight: '1.5' }}>
-                                Please upload your correction for the Non-Conformance (NC) report. You can upload a PDF or an image file.
+                                Please upload your correction (CAPA) for the Non-Conformance (NC) report. You can upload a PDF, Word (.doc/.docx), or image file.
                             </p>
                             
                             {/* NC Rejection Reason Alert */}
@@ -983,7 +983,7 @@ const Audit = () => {
                                                 ) : (
                                                     <input 
                                                         type="file" 
-                                                        accept=".pdf,image/*"
+                                                        accept=".pdf,.doc,.docx,image/*"
                                                         onChange={(e) => {
                                                             const selectedFile = e.target.files[0];
                                                             if (!selectedFile) return;

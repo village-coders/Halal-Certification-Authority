@@ -41,8 +41,8 @@ const TrackApplication = () => {
 
       setApplication(appRes.data);
       // Filter invoices and audits for this specific application
-      setInvoices(invRes.data.filter(inv => inv.applicationId === id));
-      setAudits(auditRes.data.filter(audit => audit.applicationId === id));
+      setInvoices(invRes.data.filter(inv => (inv.applicationId?._id || inv.applicationId) === id));
+      setAudits(auditRes.data.filter(audit => (audit.applicationId?._id || audit.applicationId) === id));
     } catch (err) {
       console.error("Error fetching tracking details:", err);
       toast.error("Failed to load tracking information");
@@ -176,6 +176,35 @@ const TrackApplication = () => {
               ))}
             </div>
           </div>
+
+          {application?.processData?.audit?.ncReport && !application?.processData?.audit?.ncClosedAt && (
+            <div className="table-wrapper" style={{ padding: '24px 30px', marginBottom: '20px', borderLeft: '4px solid #d97706', backgroundColor: '#fffbeb' }}>
+              <h3 style={{ marginBottom: '8px', color: '#92400e' }}>Non-Conformity (NC) Action Required</h3>
+              <p style={{ fontSize: '14px', color: '#b45309', marginBottom: '16px' }}>
+                A Non-Conformity (NC) Report has been raised following your audit. Please download the report and upload your CAPA / NC correction document to proceed.
+              </p>
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                <a
+                  href={resolveUrl(application.processData.audit.ncReport)}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ background: '#ffffff', color: '#92400e', border: '1px solid #d97706', padding: '8px 16px', borderRadius: '6px', fontSize: '13px', textDecoration: 'none', fontWeight: 600 }}
+                >
+                  Download NC Report
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const auditId = application?.processData?.audit?.auditId || audits[0]?._id;
+                    navigate(`/audits${auditId ? `?action=nc_correction&auditId=${auditId}` : ''}`);
+                  }}
+                  style={{ background: '#00853b', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '6px', fontSize: '13px', cursor: 'pointer', fontWeight: 600 }}
+                >
+                  Upload CAPA / NC Correction
+                </button>
+              </div>
+            </div>
+          )}
 
           {application?.processData?.audit?.prepDocuments?.length > 0 && (
             <div className="table-wrapper" style={{ padding: '30px', marginBottom: '20px' }}>
