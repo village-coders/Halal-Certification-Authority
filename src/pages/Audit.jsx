@@ -86,9 +86,24 @@ const Audit = () => {
         }
     };
 
+    const isPdfFile = (file) => {
+        if (!file) return false;
+        const hasPdfExt = String(file.name || '').toLowerCase().endsWith('.pdf');
+        const mime = String(file.type || '').toLowerCase();
+        const hasPdfMime = !mime || mime === 'application/pdf' || mime === 'application/x-pdf';
+        return hasPdfExt && hasPdfMime;
+    };
+
     const handleUploadNcCorrection = async () => {
-        if (!selectedAudit || ncCorrectionFiles.length === 0) {
-            toast.error("Please select at least one file to upload");
+        const selectedFiles = ncCorrectionFiles.filter(f => f !== null);
+        if (!selectedAudit || selectedFiles.length === 0) {
+            toast.error("Please select at least one PDF file to upload");
+            return;
+        }
+
+        const nonPdf = selectedFiles.find(f => !isPdfFile(f));
+        if (nonPdf) {
+            toast.error(`File "${nonPdf.name}" is not a PDF. Only PDF (.pdf) documents are allowed.`);
             return;
         }
 
@@ -909,7 +924,7 @@ const Audit = () => {
                         </div>
                         <div style={{ padding: '20px' }}>
                             <p style={{ fontSize: '14px', color: '#475569', marginBottom: '16px', lineHeight: '1.5' }}>
-                                Please upload your correction (CAPA) for the Non-Conformance (NC) report. You can upload a PDF, Word (.doc/.docx), or image file.
+                                Please upload your correction (CAPA) for the Non-Conformance (NC) report. Only PDF (.pdf) documents are allowed.
                             </p>
                             
                             {/* NC Rejection Reason Alert */}
@@ -957,7 +972,7 @@ const Audit = () => {
                             )}
 
                             <div>
-                                <label style={{ fontSize: '13px', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Correction Files</label>
+                                <label style={{ fontSize: '13px', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Correction Files (PDF only)</label>
                                 
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                     {ncCorrectionFiles.map((file, i) => (
@@ -983,10 +998,16 @@ const Audit = () => {
                                                 ) : (
                                                     <input 
                                                         type="file" 
-                                                        accept=".pdf,.doc,.docx,image/*"
+                                                        accept=".pdf,application/pdf"
                                                         onChange={(e) => {
                                                             const selectedFile = e.target.files[0];
                                                             if (!selectedFile) return;
+
+                                                            if (!isPdfFile(selectedFile)) {
+                                                                toast.error(`File "${selectedFile.name}" is not a PDF. Only PDF (.pdf) documents are allowed.`);
+                                                                e.target.value = "";
+                                                                return;
+                                                            }
                                                             
                                                             if (selectedFile.size > 20 * 1024 * 1024) {
                                                                 toast.error(`File "${selectedFile.name}" exceeds the 20MB size limit.`);
