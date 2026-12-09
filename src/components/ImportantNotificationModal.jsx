@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BellRing, X, ChevronRight, FileText, Calendar, Upload, AlertTriangle, CheckCircle } from 'lucide-react';
+import { BellRing, X, ChevronRight, FileText, Calendar, Upload, AlertTriangle, CheckCircle, Edit3 } from 'lucide-react';
 import { toast } from 'sonner';
 import './css/ImportantNotificationModal.css';
 
@@ -31,6 +31,12 @@ const ACTION_CONFIG = {
     icon: CheckCircle,
     colorClass: 'action-audit-view',
     getRoute: (data) => `/audits${data?.auditId ? `?highlight=${data.auditId}` : ''}`,
+  },
+  respond_edit_request: {
+    label: 'Review Edit Request',
+    icon: Edit3,
+    colorClass: 'action-edit-request',
+    getRoute: (data) => `/applications${data?.applicationId ? `?action=edit_request&appId=${data.applicationId}` : ''}`,
   },
 };
 

@@ -268,6 +268,15 @@
   color: white;
 }
 
+.inm-action-btn--action-edit-request {
+  background: #fef3c7;
+  color: #b45309;
+}
+.inm-action-btn--action-edit-request:hover:not(:disabled) {
+  background: #d97706;
+  color: white;
+}
+
 .inm-action-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;

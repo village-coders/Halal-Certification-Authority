@@ -73,6 +73,11 @@ function Applications() {
   const [branches, setBranches] = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [certificates, setCertificates] = useState([]);
+  const [showEditRequestModal, setShowEditRequestModal] = useState(false);
+  const [editRequestApp, setEditRequestApp] = useState(null);
+  const [editRequestRejectMode, setEditRequestRejectMode] = useState(false);
+  const [editRequestRejectionReason, setEditRequestRejectionReason] = useState("");
+  const [editRequestResponding, setEditRequestResponding] = useState(false);
 
   const [formData, setFormData] = useState({
     category: "",
@@ -755,10 +760,61 @@ function Applications() {
             setFormData(prev => ({ ...prev, category: "Ad-On Application", branchId: "" }));
             setShowApplicationForm(true);
           }, 500);
+        } else if (action === 'edit_request') {
+          const appId = searchParams.get('appId');
+          const matchedApp = apps.find(a => a._id?.toString() === appId) || apps.find(a => a.editRequest?.status === 'pending');
+          if (matchedApp) {
+            if (matchedApp.editRequest?.status === 'pending') {
+              setEditRequestApp(matchedApp);
+              setEditRequestRejectMode(false);
+              setEditRequestRejectionReason("");
+              setShowEditRequestModal(true);
+            } else {
+              toast.info(`Edit request for ${matchedApp.applicationNumber} is already ${matchedApp.editRequest?.status || 'resolved'}.`);
+            }
+          }
+          navigate('/applications', { replace: true });
         }
       }
     });
   }, []);
+
+  const handleRespondToEditRequest = async (decision) => {
+    if (!editRequestApp?._id) return;
+    try {
+      setEditRequestResponding(true);
+      const token = JSON.parse(localStorage.getItem("accessToken"));
+      const res = await axios.put(
+        `${API_BASE_URL}/applications/${editRequestApp._id}/edit-request/respond`,
+        {
+          decision,
+          rejectionReason: decision === "rejected" ? editRequestRejectionReason.trim() : ""
+        },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const updatedApp = res.data?.application;
+      if (updatedApp) {
+        setApplications(prev => prev.map(a => a._id === updatedApp._id ? updatedApp : a));
+        if (selectedApplication && selectedApplication._id === updatedApp._id) {
+          setSelectedApplication(updatedApp);
+        }
+      }
+      toast.success(
+        decision === "approved"
+          ? "Edit request approved. The administrator can now update your application."
+          : "Edit request rejected."
+      );
+      setShowEditRequestModal(false);
+      setEditRequestApp(null);
+      setEditRequestRejectMode(false);
+      setEditRequestRejectionReason("");
+    } catch (err) {
+      console.error("Error responding to edit request:", err);
+      toast.error(err.response?.data?.message || "Failed to respond to edit request");
+    } finally {
+      setEditRequestResponding(false);
+    }
+  };
 
   // View Application Details
   const handleViewApplication = async (appId) => {
@@ -1649,6 +1705,71 @@ function Applications() {
                 </span>
               </div>
 
+              {selectedApplication.editRequest?.status && selectedApplication.editRequest.status !== 'none' && (
+                <div style={{
+                  padding: '14px 16px',
+                  borderRadius: '10px',
+                  marginBottom: '16px',
+                  border: selectedApplication.editRequest.status === 'pending'
+                    ? '1px solid #f59e0b'
+                    : selectedApplication.editRequest.status === 'approved' || selectedApplication.editRequest.status === 'completed'
+                    ? '1px solid #10b981'
+                    : '1px solid #ef4444',
+                  backgroundColor: selectedApplication.editRequest.status === 'pending'
+                    ? '#fffbeb'
+                    : selectedApplication.editRequest.status === 'approved' || selectedApplication.editRequest.status === 'completed'
+                    ? '#f0fdf4'
+                    : '#fef2f2'
+                }}>
+                  {selectedApplication.editRequest.status === 'pending' ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ fontWeight: 700, color: '#92400e', fontSize: '14px' }}>
+                        <i className="fas fa-edit" style={{ marginRight: '6px' }}></i>
+                        Admin Requested Permission to Edit This Application
+                      </div>
+                      <p style={{ margin: 0, fontSize: '13px', color: '#78350f', whiteSpace: 'pre-wrap' }}>
+                        {selectedApplication.editRequest.details}
+                      </p>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditRequestApp(selectedApplication);
+                            setEditRequestRejectMode(false);
+                            setEditRequestRejectionReason("");
+                            setShowEditRequestModal(true);
+                          }}
+                          style={{
+                            padding: '8px 16px',
+                            background: '#d97706',
+                            color: '#ffffff',
+                            border: 'none',
+                            borderRadius: '8px',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Review & Respond to Edit Request
+                        </button>
+                      </div>
+                    </div>
+                  ) : selectedApplication.editRequest.status === 'approved' ? (
+                    <div style={{ fontSize: '13px', color: '#166534', fontWeight: 600 }}>
+                      Edit request approved — administrator may now apply the approved changes.
+                    </div>
+                  ) : selectedApplication.editRequest.status === 'completed' ? (
+                    <div style={{ fontSize: '13px', color: '#166534' }}>
+                      Approved admin edits were completed{selectedApplication.editRequest.completedAt ? ` on ${formatDate(selectedApplication.editRequest.completedAt)}` : ''}.
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '13px', color: '#991b1b' }}>
+                      Edit request rejected{selectedApplication.editRequest.rejectionReason ? `: ${selectedApplication.editRequest.rejectionReason}` : '.'}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Basic Information */}
               <div className="details-section">
                 <h5>Basic Information</h5>
@@ -1984,6 +2105,70 @@ function Applications() {
             </div>
           </div>
 
+          {applications.some(a => a.editRequest?.status === 'pending') && (
+            <div style={{
+              backgroundColor: '#fffbeb',
+              border: '1.5px solid #f59e0b',
+              borderRadius: '12px',
+              padding: '16px 20px',
+              marginBottom: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontWeight: 700, fontSize: '15px' }}>
+                <i className="fas fa-exclamation-triangle"></i>
+                <span>Action Required: Administrator Edit Request</span>
+              </div>
+              {applications.filter(a => a.editRequest?.status === 'pending').map(pendingApp => (
+                <div
+                  key={`edit-req-${pendingApp._id}`}
+                  style={{
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #fde68a',
+                    borderRadius: '10px',
+                    padding: '12px 16px',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px'
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: '220px' }}>
+                    <div style={{ fontWeight: 700, fontSize: '13px', color: '#111827', marginBottom: '4px' }}>
+                      Application #{pendingApp.applicationNumber}
+                    </div>
+                    <div style={{ fontSize: '13px', color: '#4b5563', whiteSpace: 'pre-wrap' }}>
+                      {pendingApp.editRequest?.details}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditRequestApp(pendingApp);
+                      setEditRequestRejectMode(false);
+                      setEditRequestRejectionReason("");
+                      setShowEditRequestModal(true);
+                    }}
+                    style={{
+                      padding: '8px 16px',
+                      backgroundColor: '#d97706',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Review Request
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="search-box">
             <div className="field">
               <label>Application Number</label>
@@ -2047,6 +2232,21 @@ function Applications() {
                     <tr key={app._id}>
                       <td>
                         <span className="app-number">{app.applicationNumber || "N/A"}</span>
+                        {app.editRequest?.status === 'pending' && (
+                          <div style={{ marginTop: '4px' }}>
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '2px 8px',
+                              borderRadius: '12px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              backgroundColor: '#fef3c7',
+                              color: '#b45309'
+                            }}>
+                              Edit Requested
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td>{app.branchId?.branchName || "N/A"}</td>
                       <td>
@@ -2129,6 +2329,16 @@ function Applications() {
                                   label: 'View Details',
                                   icon: <i className="fas fa-eye"></i>,
                                   onClick: () => handleViewApplication(app._id)
+                                },
+                                app.editRequest?.status === 'pending' && {
+                                  label: 'Review Edit Request',
+                                  icon: <i className="fas fa-edit"></i>,
+                                  onClick: () => {
+                                    setEditRequestApp(app);
+                                    setEditRequestRejectMode(false);
+                                    setEditRequestRejectionReason("");
+                                    setShowEditRequestModal(true);
+                                  }
                                 },
                                 canRenewThisApp && {
                                   label: 'Renew',
@@ -4052,6 +4262,156 @@ function Applications() {
                 >
                   Close
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Edit Request Review Modal */}
+        {showEditRequestModal && editRequestApp && (
+          <div className="modal" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.6)', zIndex: 1100 }}>
+            <div className="modal-content" style={{ maxWidth: '580px', width: '100%', borderRadius: '16px', overflow: 'hidden', padding: 0, background: '#ffffff' }}>
+              <div className="modal-header" style={{ padding: '18px 24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fffbeb' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#92400e' }}>
+                    Review Application Edit Request
+                  </h3>
+                  <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: '#b45309' }}>
+                    Application #{editRequestApp.applicationNumber}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="close-btn"
+                  disabled={editRequestResponding}
+                  onClick={() => {
+                    setShowEditRequestModal(false);
+                    setEditRequestRejectMode(false);
+                    setEditRequestRejectionReason("");
+                  }}
+                >
+                  <i className="fas fa-times"></i>
+                </button>
+              </div>
+
+              <div style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ fontSize: '13px', color: '#4b5563', lineHeight: 1.5 }}>
+                  <div><strong>Manufacturing Facility:</strong> {editRequestApp.branchId?.branchName || 'N/A'}</div>
+                  <div><strong>Requested By:</strong> {editRequestApp.editRequest?.requestedByName || 'Administrator'}</div>
+                  {editRequestApp.editRequest?.requestedAt && (
+                    <div><strong>Requested On:</strong> {new Date(editRequestApp.editRequest.requestedAt).toLocaleString()}</div>
+                  )}
+                </div>
+
+                <div style={{ backgroundColor: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '10px', padding: '14px 16px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', marginBottom: '6px' }}>
+                    Requested Changes
+                  </div>
+                  <div style={{ fontSize: '14px', color: '#111827', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+                    {editRequestApp.editRequest?.details}
+                  </div>
+                </div>
+
+                <p style={{ margin: 0, fontSize: '13px', color: '#4b5563' }}>
+                  By accepting, you authorize the HDI administrator to edit the submitted details on this application.
+                </p>
+
+                {editRequestRejectMode && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#374151', marginBottom: '6px' }}>
+                      Reason for Rejection (Optional)
+                    </label>
+                    <textarea
+                      rows="3"
+                      value={editRequestRejectionReason}
+                      onChange={(e) => setEditRequestRejectionReason(e.target.value)}
+                      placeholder="Explain why you are rejecting this edit request..."
+                      disabled={editRequestResponding}
+                      style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="modal-footer" style={{ padding: '16px 24px', borderTop: '1px solid #e5e7eb', display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', backgroundColor: '#f9fafb' }}>
+                {!editRequestRejectMode ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={editRequestResponding}
+                      onClick={() => setEditRequestRejectMode(true)}
+                      style={{
+                        padding: '10px 16px',
+                        borderRadius: '8px',
+                        border: '1px solid #fca5a5',
+                        backgroundColor: '#fef2f2',
+                        color: '#dc2626',
+                        fontWeight: 700,
+                        fontSize: '13px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Reject Request
+                    </button>
+                    <button
+                      type="button"
+                      disabled={editRequestResponding}
+                      onClick={() => handleRespondToEditRequest('approved')}
+                      style={{
+                        padding: '10px 18px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        backgroundColor: '#00853b',
+                        color: '#ffffff',
+                        fontWeight: 700,
+                        fontSize: '13px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {editRequestResponding ? 'Submitting...' : 'Accept & Allow Edit'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={editRequestResponding}
+                      onClick={() => {
+                        setEditRequestRejectMode(false);
+                        setEditRequestRejectionReason("");
+                      }}
+                      style={{
+                        padding: '10px 16px',
+                        borderRadius: '8px',
+                        border: '1px solid #d1d5db',
+                        backgroundColor: '#ffffff',
+                        color: '#374151',
+                        fontWeight: 600,
+                        fontSize: '13px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={editRequestResponding}
+                      onClick={() => handleRespondToEditRequest('rejected')}
+                      style={{
+                        padding: '10px 18px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        backgroundColor: '#dc2626',
+                        color: '#ffffff',
+                        fontWeight: 700,
+                        fontSize: '13px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {editRequestResponding ? 'Submitting...' : 'Confirm Rejection'}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>
