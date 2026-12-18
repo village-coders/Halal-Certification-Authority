@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import "./css/Applications.css";
 import Sidebar from "../components/Sidebar";
 import TableActions from "../components/TableActions";
@@ -9,6 +9,13 @@ import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 
 const API_BASE_URL = import.meta.env.VITE_BASE_URL;
+
+const generateIdempotencyKey = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `app-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+};
 
 const TERMS_AND_CONDITIONS = [
   {
@@ -69,6 +76,9 @@ function Applications() {
   const [selectedApplication, setSelectedApplication] = useState(null);
   const [selectedClientProducts, setSelectedClientProducts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const submissionKeyRef = useRef(null);
   const [editLoading, setEditLoading] = useState(false);
   const [branches, setBranches] = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
@@ -224,6 +234,12 @@ function Applications() {
   useEffect(() => {
     fetchUser();
   }, []);
+
+  useEffect(() => {
+    if (showApplicationForm && !submissionKeyRef.current) {
+      submissionKeyRef.current = generateIdempotencyKey();
+    }
+  }, [showApplicationForm]);
 
   const isBranchEligibleForInitial = useCallback((branchId) => {
     if (!branchId) return false;
@@ -1117,6 +1133,7 @@ function Applications() {
   );
 
   const handleCloseForm = () => {
+    submissionKeyRef.current = null;
     setShowApplicationForm(false);
     setShowRenewalForm(false);
     setShowRenewalSelectModal(false);
@@ -1348,6 +1365,7 @@ function Applications() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
 
     if (!user?.registrationNo) {
       toast.error("User not authenticated. Please log in again.");
@@ -1510,15 +1528,22 @@ function Applications() {
   };
 
   const handleAcknowledgeAndSubmit = async () => {
+    if (submittingRef.current) return;
+
     if (!termsAgreed) {
       toast.error("Please agree to the terms and conditions to proceed");
       return;
     }
 
-    try {
-      setLoading(true);
+    submittingRef.current = true;
+    setIsSubmitting(true);
 
+    try {
       const token = JSON.parse(localStorage.getItem("accessToken"));
+      if (!submissionKeyRef.current) {
+        submissionKeyRef.current = generateIdempotencyKey();
+      }
+      const idempotencyKey = submissionKeyRef.current;
 
       const applicationData = {
         ...formData,
@@ -1529,6 +1554,7 @@ function Applications() {
       };
 
       const formDataToSend = new FormData();
+      formDataToSend.append("idempotencyKey", idempotencyKey);
       Object.keys(applicationData).forEach(key => {
         if (['mancapDocument', 'nafdacDocument', 'cacDocument', 'companyProfileDocument', 'rawMaterialsDocument'].includes(key)) {
           if (applicationData[key]) {
@@ -1551,20 +1577,16 @@ function Applications() {
         {
           headers: {
             "Content-Type": "multipart/form-data",
-            Authorization: `Bearer ${token}`
+            Authorization: `Bearer ${token}`,
+            "X-Idempotency-Key": idempotencyKey
           }
         }
       );
 
       if (response.data && response.data._id) {
         toast.success("Application submitted successfully!");
-        setShowTermsModal(false);
-        setTermsAgreed(false);
+        handleCloseForm();
         fetchApplications();
-
-        setTimeout(() => {
-          handleCloseForm();
-        }, 1500);
       } else {
         throw new Error("Invalid response from server");
       }
@@ -1573,7 +1595,8 @@ function Applications() {
       toast.error(errorMessage);
       console.error("Error submitting application:", err);
     } finally {
-      setLoading(false);
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -2388,7 +2411,7 @@ function Applications() {
                 <button
                   className="close-btn"
                   onClick={handleCloseForm}
-                  disabled={loading}
+                  disabled={isSubmitting}
                 >
                   <i className="fas fa-times"></i>
                 </button>
@@ -3253,16 +3276,16 @@ function Applications() {
                     type="button"
                     className="btn btn-cancel"
                     onClick={handleCloseForm}
-                    disabled={loading}
+                    disabled={isSubmitting}
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     className="btn btn-submit"
-                    disabled={loading || !formData.category || !formData.primaryContact?.name || !formData.primaryContact?.email || !formData.primaryContact?.positionTitle || !formData.primaryContact?.telephoneNo || !formData.rawMaterialsDocument || !formData.hasAppliedBefore || !formData.hasBeenSupervisedBefore || formData.foodSafetyPrograms.length === 0 || !formData.marketType || !formData.brandType || !formData.usesPorkOrDerivatives || !formData.usesAnimalMeatOrDerivatives || !formData.usesGelatinOrCapsule || !formData.containsAlcohol || !formData.additivesOrFlavourContainAlcohol || !formData.usesGlycerineOrDerivatives || formData.geographicMarkets.length === 0 || !formData.authorizedBy.name || !formData.authorizedBy.positionTitle}
+                    disabled={isSubmitting || loading || !formData.category || !formData.primaryContact?.name || !formData.primaryContact?.email || !formData.primaryContact?.positionTitle || !formData.primaryContact?.telephoneNo || !formData.rawMaterialsDocument || !formData.hasAppliedBefore || !formData.hasBeenSupervisedBefore || formData.foodSafetyPrograms.length === 0 || !formData.marketType || !formData.brandType || !formData.usesPorkOrDerivatives || !formData.usesAnimalMeatOrDerivatives || !formData.usesGelatinOrCapsule || !formData.containsAlcohol || !formData.additivesOrFlavourContainAlcohol || !formData.usesGlycerineOrDerivatives || formData.geographicMarkets.length === 0 || !formData.authorizedBy.name || !formData.authorizedBy.positionTitle}
                   >
-                    {loading ? 'Submitting...' : 'Submit Application'}
+                    {isSubmitting ? 'Submitting...' : 'Submit Application'}
                   </button>
                 </div>
               </form>
@@ -3272,7 +3295,7 @@ function Applications() {
 
         {/* Terms and Conditions Modal */}
         {showTermsModal && (
-          <div className="terms-modal-overlay" onClick={() => !loading && setShowTermsModal(false)}>
+          <div className="terms-modal-overlay" onClick={() => !isSubmitting && setShowTermsModal(false)}>
             <div className="terms-modal-card" onClick={(e) => e.stopPropagation()}>
               <div className="terms-modal-header">
                 <div className="terms-modal-header-title">
@@ -3289,8 +3312,8 @@ function Applications() {
                 <button
                   type="button"
                   className="terms-modal-close-btn"
-                  onClick={() => !loading && setShowTermsModal(false)}
-                  disabled={loading}
+                  onClick={() => !isSubmitting && setShowTermsModal(false)}
+                  disabled={isSubmitting}
                   aria-label="Close"
                 >
                   <i className="fas fa-times"></i>
@@ -3314,7 +3337,7 @@ function Applications() {
                     type="checkbox"
                     checked={termsAgreed}
                     onChange={(e) => setTermsAgreed(e.target.checked)}
-                    disabled={loading}
+                    disabled={isSubmitting}
                     className="terms-checkbox-input"
                   />
                   <span className="terms-checkbox-text">
@@ -3327,7 +3350,7 @@ function Applications() {
                     type="button"
                     className="btn btn-cancel"
                     onClick={() => setShowTermsModal(false)}
-                    disabled={loading}
+                    disabled={isSubmitting}
                   >
                     Cancel
                   </button>
@@ -3335,9 +3358,9 @@ function Applications() {
                     type="button"
                     className="btn btn-acknowledge"
                     onClick={handleAcknowledgeAndSubmit}
-                    disabled={loading || !termsAgreed}
+                    disabled={isSubmitting || !termsAgreed}
                   >
-                    {loading ? (
+                    {isSubmitting ? (
                       <>
                         <i className="fas fa-spinner fa-spin" style={{ marginRight: '8px' }}></i>
                         Submitting...
